@@ -1,0 +1,8 @@
+{
+  "mcpServers": {
+    "vordix": {
+      "type": "http",
+      "url": "https://security.vordix.ai/mcp"
+    }
+  }
+}

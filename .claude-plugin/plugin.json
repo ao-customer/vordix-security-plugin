@@ -1,0 +1,27 @@
+{
+  "name": "vordix-security",
+  "displayName": "Vordix Security",
+  "version": "0.1.0",
+  "description": "Checks packages for known vulnerabilities and malware before Claude installs them. Free, no login.",
+  "author": {
+    "name": "Vordix",
+    "url": "https://vordix.ai"
+  },
+  "license": "MIT",
+  "homepage": "https://security.vordix.ai",
+  "documentationUrl": "https://security.vordix.ai/docs",
+  "privacyPolicyUrl": "https://security.vordix.ai/about/data#privacy",
+  "icon": "./icon.png",
+  "keywords": [
+    "security",
+    "vulnerabilities",
+    "malware",
+    "dependencies",
+    "cve"
+  ],
+  "network": {
+    "hosts": [
+      "security.vordix.ai"
+    ]
+  }
+}

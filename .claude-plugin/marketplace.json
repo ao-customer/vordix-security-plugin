@@ -1,0 +1,15 @@
+{
+  "name": "vordix",
+  "description": "Claude Code plugins by Vordix",
+  "owner": {
+    "name": "Vordix",
+    "email": "hello@vordix.ai"
+  },
+  "plugins": [
+    {
+      "name": "vordix-security",
+      "source": "./",
+      "description": "Checks packages for known vulnerabilities and malware before Claude installs them. Free, no login."
+    }
+  ]
+}
