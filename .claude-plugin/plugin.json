@@ -1,7 +1,7 @@
 {
   "name": "vordix-security",
   "displayName": "Vordix Security",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Checks packages for known vulnerabilities and malware before Claude installs them. Free, no login.",
   "author": {
     "name": "Vordix",

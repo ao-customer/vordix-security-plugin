@@ -4,12 +4,15 @@
  * checks the packages of an install command, or of a runner such as npx or uvx, with Vordix Security before it runs.
  *
  * malware -> denied. vulnerable or nonexistent -> you are asked, with the version to take instead
- * (Windsurf cannot ask: a note). Pinned clean -> silent. Anything else -> your normal permissions,
+ * (Windsurf cannot ask: a note). Pinned clean -> silent; released less than 3 days ago -> a note with
+ * what to do, never a question. Anything else -> your normal permissions,
  * with a note (Cursor: nothing, a note there needs a permission). Service not reachable within
  * 3 seconds -> the command goes on; this hook never approves a command. Rate limited (HTTP 429)
  * -> with a Retry-After of at most 2 seconds it waits and asks once more; a longer one, or still
  * limited -> it says "rate limited, this install was not checked" at once, as for an unreachable
  * service. So it ends within 8 seconds, inside the 10-second timeout of the published settings.
+ * Records that the service knows to be missing or outdated in its own data (data_gap) -> a note with
+ * its sentence, never a question, also with VORDIX_FAIL_CLOSED: the packages were checked.
  *
  * Runners (npx, npm exec, npm create, pnpm dlx, yarn dlx, bunx, uvx, uv run --with, pipx run) download a package and
  * start it, so they are checked like an install. A name the runner finds in node_modules/.bin of the folder or a
@@ -48,6 +51,7 @@ const URL = (process.env.VORDIX_SECURITY_URL || 'https://security.vordix.ai') + 
 export const TIMEOUT_MS = 3000
 // The longest wait for one more try after HTTP 429: two requests and this wait fit the hook timeout (VOR-1089).
 export const MAX_RETRY_AFTER_S = 2
+const CLIENT = 'vordix-install-check/0.2.0' // the version of the plugin: the service names packages in groups only for a hook that says one
 export const RATE_LIMITED = 'rate limited, this install was not checked'
 const MAX_PACKAGES = 20
 const MAX_RESPONSE_BYTES = 200_000
@@ -62,6 +66,8 @@ const MAX_LOCK_BYTES = 5_000_000
 const MAX_LOCK_PACKAGES = 1000
 const LOCK_BATCH = 200 // the most one check_packages call takes
 const MAX_LOCK_FINDINGS = 8 // named in the answer; the others are counted
+const MAX_YOUNG = 3 // versions under 3 days old with a note of their own, of a command or of a lockfile; more get one together
+const MAX_YOUNG_NAMES = 5 // in that one
 const MAX_DEPTH = 4 // of scripts inside scripts
 const PUBLIC_NPM_HOSTS = new Set(['registry.npmjs.org', 'registry.yarnpkg.com', 'registry.npmmirror.com'])
 const PUBLIC_PYPI_HOSTS = new Set(['pypi.org', 'pypi.python.org', 'files.pythonhosted.org'])
@@ -1461,14 +1467,27 @@ export function extractFolder(payload) {
 
 // The verdicts that stop or ask, the worst first.
 const FINDINGS = ['do_not_install', 'does_not_exist', 'use_instead', 'vulnerable']
+const DATA_GAP = 'data_gap' // a note of the service on its own data, no verdict
+const TOO_NEW = 'too_new' // a note on several young versions, no verdict
+const WHY_WAIT = /\. In the \d+ big package attacks[^;]*/ // the reason in the note on a young version: the user needs the room for the warnings
 
-/** Format one verdict line (printable ASCII only, capped at 400 chars). */
+/** Whether a verdict says of a pinned version only that it is under 3 days old: the service's note on it starts with these words. */
+const isYoung = v => v?.verdict === 'no_known_problem' && typeof v.age_note === 'string' && v.age_note.startsWith('too new to judge')
+
+/** The order of the notes: what was not checked first, young versions last, because a long message loses its end. */
+function byWeight(verdicts) {
+  const weight = v => (v.verdict === 'not_checked' ? (v.note ? 0 : 1) : v.verdict === TOO_NEW || (isYoung(v) && !v.warnings?.length) ? 3 : 2)
+  return [...verdicts].sort((a, b) => weight(a) - weight(b))
+}
+
+/** Format one verdict line (printable ASCII only, capped at 400 chars; 800 for a young version, so its note cuts no other warning). */
 export function line(v) {
   if (v.note) return v.note.replace(/[^\x20-\x7e]/g, ' ').slice(0, 400)
   const word = v.verdict === 'use_instead' ? 'vulnerable' : String(v.verdict || '').replace(/_/g, ' ')
   const warnings = (v.warnings || []).slice(0, 2).map(String).join('; ')
-  const parts = [`${v.package}: ${word}`, v.reason || '', v.use ? `use ${v.use}` : '', warnings].filter(Boolean)
-  return parts.join('; ').replace(/[^\x20-\x7e]/g, ' ').slice(0, 400)
+  const use = v.use ? `use ${v.use}` : ''
+  const said = isYoung(v) ? [v.age_note.replace(WHY_WAIT, ''), use, warnings, v.reason || ''] : [v.reason || '', use, warnings]
+  return [`${v.package}: ${word}`, ...said].filter(Boolean).join('; ').replace(/[^\x20-\x7e]/g, ' ').slice(0, isYoung(v) ? 800 : 400)
 }
 
 function noteFor(client, note) {
@@ -1484,10 +1503,11 @@ export function decide(verdicts, client = 'claude') {
   for (const v of verdicts) (by[v.verdict] ||= []).push(line(v))
   const stop = by.do_not_install || []
   const warn = [...(by.does_not_exist || []), ...(by.use_instead || []), ...(by.vulnerable || [])]
-  const rest = verdicts
+  const rest = byWeight(verdicts)
     .filter(v => !FINDINGS.includes(v.verdict)
-      && (v.verdict !== 'no_known_problem' || v.use || (v.warnings && v.warnings.length)))
+      && (v.verdict !== 'no_known_problem' || v.use || isYoung(v) || (v.warnings && v.warnings.length)))
     .map(line)
+    .filter((text, i, all) => all.indexOf(text) === i) // a gap is named once, however many requests saw it
   const reason = 'Vordix Security: ' + [...stop, ...warn].join(' | ')
   if (client === 'antigravity') return (stop.length || warn.length) ? { decision: stop.length ? 'deny' : 'ask', reason } : {}
   if (client === 'copilot') return (stop.length || warn.length) ? { permissionDecision: stop.length ? 'deny' : 'ask', permissionDecisionReason: reason } : {}
@@ -1540,6 +1560,31 @@ export function retryAfter(value) {
   return value === null || value === undefined || value === '' || Number.isNaN(n) ? 1 : Math.max(n, 0)
 }
 
+/** The service's sentence on records that are missing or outdated in its own data, as a note next to the verdicts. */
+const gapNotes = answer => (typeof answer?.data_gap === 'string' && answer.data_gap ? [{ verdict: DATA_GAP, note: `Vordix's data has a gap: ${answer.data_gap}` }] : [])
+
+/**
+ * The verdicts of an answer, one per package. A long answer names packages with the same verdict in a group (`verdict_groups`, `too_new_to_judge`),
+ * some by the start they share (`by_prefix`), or gives young versions a short mark and says once what it means. A row with a `count`
+ * stands for a group: it stays only when the groups do not name all of its packages.
+ */
+function verdictsOf(answer) {
+  const texts = list => (Array.isArray(list) ? list.filter(text => typeof text === 'string') : [])
+  const groups = list => (Array.isArray(list) ? list.filter(group => typeof group?.verdict === 'string' || typeof group?.note === 'string') : [])
+  const names = group => [...texts(group.packages), ...Object.entries(group.by_prefix ?? {}).flatMap(([start, rest]) => texts(rest).map(name => start + name))]
+  const young = groups(answer.too_new_to_judge)
+  const grouped = groups(answer.verdict_groups).filter(group => typeof group.verdict === 'string')
+    .flatMap(({ verdict, reason, warnings, ...group }) => names(group).map(name => ({ package: name, verdict, reason, warnings: texts(warnings) })))
+  const counted = word => answer.verdicts.reduce((sum, v) => sum + (v?.verdict === word && v.count > 0 ? v.count : 0), 0)
+  const isNamed = v => v?.count > 0 && grouped.filter(one => one.verdict === v.verdict).length >= counted(v.verdict)
+  const marks = new Map(young.filter(group => group.age_note).map(group => [group.age_note, group.note]))
+  return [
+    ...answer.verdicts.filter(v => !isNamed(v)).map(v => (marks.has(v?.age_note) ? { ...v, age_note: marks.get(v.age_note) } : v)),
+    ...young.flatMap(group => names(group).map(name => ({ package: name, verdict: 'no_known_problem', age_note: group.note }))),
+    ...grouped,
+  ]
+}
+
 /** One request within TIMEOUT_MS: [verdicts, null], [null, error] or, on HTTP 429, [null, null, seconds to wait]. */
 async function callOnce(wanted, fetchImpl) {
   const controller = new AbortController()
@@ -1550,7 +1595,7 @@ async function callOnce(wanted, fetchImpl) {
       headers: {
         'content-type': 'application/json',
         'accept': 'application/json, text/event-stream',
-        'user-agent': 'vordix-install-check',
+        'user-agent': CLIENT,
       },
       body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'check_packages', arguments: { packages: wanted } } }),
       signal: controller.signal,
@@ -1560,8 +1605,8 @@ async function callOnce(wanted, fetchImpl) {
     const text = result?.content?.[0]?.text
     if (typeof text !== 'string') return [null, 'invalid service response']
     if (result.isError) return [null, text]
-    const verdicts = JSON.parse(text)?.verdicts
-    return Array.isArray(verdicts) ? [verdicts, null] : [null, 'invalid service response']
+    const answer = JSON.parse(text)
+    return Array.isArray(answer?.verdicts) ? [[...verdictsOf(answer), ...gapNotes(answer)], null] : [null, 'invalid service response']
   } catch (exc) {
     return [null, (exc && exc.message) || 'no answer within 3 seconds']
   } finally {
@@ -2163,6 +2208,34 @@ const note = text => ({ verdict: 'not_checked', note: text })
 const HOW_TO_CHECK = 'check it with check_manifest or POST /v1/check/file'
 
 /**
+ * What is said of the versions under 3 days old: a few keep their own note, more get one together per kind of note.
+ *
+ * @param {object[]} young - Their verdicts.
+ * @param {string} label - What the note starts with.
+ * @param {string} among - The words after their number.
+ * @param {(more: number) => string} hint - Where to read more, for the number of those that are not named.
+ * @returns {object[]} The verdicts or the notes.
+ */
+function youngNotes(young, label, among, hint) {
+  if (young.length <= MAX_YOUNG) return young
+  const kinds = new Map()
+  for (const v of young) {
+    const words = v.age_note.split(/ \(|: released|\. /, 1)[0]
+    kinds.set(words, [...(kinds.get(words) ?? []), v.package])
+  }
+  return [...kinds].map(([words, names]) => {
+    const more = names.length - MAX_YOUNG_NAMES
+    return { verdict: TOO_NEW, note: `${label}${words}: ${names.length}${among} released less than 3 days ago: ${names.slice(0, MAX_YOUNG_NAMES).join(', ')}${more > 0 ? ` and ${more} more` : ''}${hint(more)}` }
+  })
+}
+
+/** The verdicts on the packages of a command, with one note together for many young versions; their other warnings stay. */
+function withYoung(verdicts) {
+  const notes = youngNotes(verdicts.filter(isYoung), '', ' packages', () => ' (check_packages says what to do for each)')
+  return notes.some(v => v.verdict === TOO_NEW) ? [...verdicts.map(v => (isYoung(v) ? { ...v, age_note: '' } : v)), ...notes] : verdicts
+}
+
+/**
  * Check the packages of a lockfile install, in calls of LOCK_BATCH, until the limits of packages or of time.
  *
  * @returns {Promise<[object[], boolean]>} The findings and notes, and whether the check is complete.
@@ -2189,8 +2262,9 @@ async function checkLock(manifest, where, started, fetcher, env, home) {
   const found = verdicts.filter(v => FINDINGS.includes(v?.verdict)).sort((a, b) => FINDINGS.indexOf(a.verdict) - FINDINGS.indexOf(b.verdict))
   const checked = found.length + verdicts.filter(v => v?.verdict === 'no_known_problem').length
   const total = lock.packages.length + lock.others
-  const out = found.slice(0, MAX_LOCK_FINDINGS)
-  if (found.length > out.length) out.push(note(`${manifest.label}: ${found.length - out.length} more packages in ${name} have findings; ${HOW_TO_CHECK}`))
+  const out = [...found.slice(0, MAX_LOCK_FINDINGS), ...verdicts.filter(v => v?.verdict === DATA_GAP)]
+  if (found.length > MAX_LOCK_FINDINGS) out.push(note(`${manifest.label}: ${found.length - MAX_LOCK_FINDINGS} more packages in ${name} have findings; ${HOW_TO_CHECK}`))
+  out.push(...youngNotes(verdicts.filter(isYoung), `${manifest.label}: `, ` of ${total} packages in ${name},`, more => (more > 0 ? ` (${HOW_TO_CHECK})` : '')))
   if (checked < total) {
     const reasons = [why, lock.others ? `${lock.others} from git, a URL or a registry that is private or not clear, or without an exact version` : ''].filter(Boolean)
     out.push(note(`${manifest.label}: ${total - checked} of ${total} packages in ${name} were not checked (${reasons.join('; ') || 'not known to the service'}); ${HOW_TO_CHECK}`))
@@ -2227,13 +2301,13 @@ export async function evaluatePackages(wanted, client, fetcher = askService, env
     extra = [{ package: `${wanted.length - MAX_PACKAGES} more packages`, verdict: 'not_checked', reason: `only the first ${MAX_PACKAGES} packages were checked` }, ...extra]
   }
   try {
-    const all = [...verdicts, ...extra]
+    const all = [...withYoung(verdicts), ...extra]
     const found = all.some(v => FINDINGS.includes(v.verdict))
     if (found || !(failure || (incomplete && isFailClosed(env)))) return decide(failure ? [...all, note(failure)] : all, client)
   } catch {
     failure = 'Vordix Security returned an unreadable response; not checked.'
   }
-  const text = [failure || 'Vordix Security:', ...extra.map(line)].join(failure ? ' | ' : ' ')
+  const text = [failure || 'Vordix Security:', ...new Set(byWeight(extra).map(line))].join(failure ? ' | ' : ' ')
   return isFailClosed(env) ? askFor(client, `${text} VORDIX_FAIL_CLOSED=1 is set.`) : noteFor(client, text)
 }
 

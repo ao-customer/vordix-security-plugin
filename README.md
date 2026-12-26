@@ -5,7 +5,7 @@ login. It adds two things in one install:
 
 - **An install check.** Before Claude runs a command such as `npm install`, `pip install` or `cargo add`, a hook reads
   the package names from the command and asks [security.vordix.ai](https://security.vordix.ai) about them.
-- **An MCP server** with five tools that only read. Claude can use them to check a list of packages, a manifest or one
+- **An MCP server** with six tools that only read. Claude can use them to check a list of packages, a manifest or one
   vulnerability.
 
 "No known problem" means that our sources list nothing. It is not proof of safety.
@@ -26,7 +26,9 @@ Did you set up the Vordix Security hook or MCP server by hand before? Remove the
 | Malware | The command is denied. Claude sees the reason. |
 | Known vulnerability, or the package or version does not exist | Claude Code asks you. It shows the version to use instead, if there is one. |
 | Nothing known about the pinned version | Nothing. Your normal permissions apply. |
+| Nothing known, but the pinned version was released less than 3 days ago | A note says what to do, with an older version to take when the service knows a good one. More than 3 such packages get one note together. It never stops or asks. |
 | Another result, for example not checked | Your normal permissions apply, with a note. |
+| The service knows that records are missing or outdated in its own data | A note with the source and the number. It never stops or asks. |
 | No answer within 3 seconds, or rate limited | The command goes on without a check, with a note. |
 
 The hook never approves a command. It reads the command and does not run it. It also checks runners such as `npx`, `bunx`
@@ -46,7 +48,8 @@ The hook is a safety net, not a sandbox. A command can be written so that the ho
 Three environment variables change this:
 
 - `VORDIX_CHECK_LOCKFILE=1`: read the lockfile or requirements file on your machine and check its public packages with
-  exact versions, up to 1000. The file is not sent. A note says how many packages were not checked.
+  exact versions, up to 1000. The file is not sent. A note says how many packages were not checked, and
+  another counts the versions released less than 3 days ago and names some of them.
 - `VORDIX_FAIL_CLOSED=1`: ask you when the service does not answer, or when a lockfile check is not complete.
 - `VORDIX_SKIP_SCOPES=@mycorp,internal-`: never send these names. `@mycorp` skips the whole scope. A text that ends with
   `-`, `_`, `.`, `:`, `/` or `*` skips each name that starts with it. Any other text skips only that exact name and names
@@ -60,7 +63,7 @@ Claude Code then shows a "hook failed" notice and the command goes on. The MCP s
 ## What is sent
 
 - **The hook** sends the ecosystem, the package name and the version, for example `npm`, `lodash`, `4.17.21`. It sends no
-  file contents, no environment variables, no paths and no URLs.
+  file contents, no environment variables, no paths and no URLs. The request also names the hook and its version.
 - **Options:** the hook does not send the value of an option, except when the option names a package or its version. After
   an option it does not know, it does not send the next word, and a note says that a package may be missed.
 - **Private packages:** the hook does not send these names:
@@ -81,19 +84,22 @@ Claude Code then shows a "hook failed" notice and the command goes on. The MCP s
 - **The MCP tools** send what Claude puts into the call: package names and versions, a CVE id, the names of services, or
   the text of a manifest for `check_manifest`.
 
-The service uses a package list or a manifest for that one answer and does not store it. To confirm that a package exists,
-the service can ask its public registry for the package name, and for Go and Maven also for the version. Details:
+The service uses a package list or a manifest for that one answer and does not store it.
+
+Our server can ask the public registry, for example npm or PyPI, about a package or the packages that it needs. It sends only
+the package name and sometimes the version. Details:
 [data and privacy](https://security.vordix.ai/about/data#privacy).
 
 ## Tools
 
 | Tool | What it does |
 |---|---|
-| `check_packages` | Checks up to 200 packages and gives one verdict per package |
+| `check_packages` | Checks up to 200 packages and gives a verdict for each |
 | `check_manifest` | Checks a manifest, lockfile or small SBOM (up to 256 KB) |
 | `get_package` | Shows one package: its vulnerabilities, fixes and current release |
 | `explain_vulnerability` | Explains one CVE or GHSA and if your version is affected |
 | `check_stack_news` | Lists security bulletins and incidents of the services you use |
+| `find_tools` | Finds a tool for a need, with its official MCP address and source |
 
 ## Help
 
