@@ -103,6 +103,6 @@ the package name and sometimes the version. Details:
 
 ## Help
 
-[Documentation](https://security.vordix.ai/docs) · hello@vordix.ai
+[Documentation](https://security.vordix.ai/docs) · [Contact form](https://vordix.ai/gateway#contact)
 
 [MIT licence](LICENSE). It covers the files of this repository, not the service security.vordix.ai or its data.
