@@ -2,8 +2,7 @@
   "name": "vordix",
   "description": "Claude Code plugins by Vordix",
   "owner": {
-    "name": "Vordix",
-    "email": "hello@vordix.ai"
+    "name": "Vordix"
   },
   "plugins": [
     {
